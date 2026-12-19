@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dqx-smart-meter-poc"
+version = "1.0.0"
+description = "Smart meter data quality gate with Databricks Labs DQX: silver, quarantine and gold quality summaries."
+readme = "README.md"
+requires-python = ">=3.10,<3.13"
+dependencies = [
+  "databricks-labs-dqx==0.17.2",
+  "pyspark>=3.5,<4",
+  "pandas",
+  "pyyaml>=6",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[project.scripts]
+dqx-smart-meter-gate = "dqx_smart_meter.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-p no:cacheprovider"
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+src = ["src", "tests"]
+extend-exclude = ["notebooks"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM"]

@@ -1,0 +1,126 @@
+# Declarative DQX quality rules for smart meter readings.
+#
+# criticality: error -> the row is moved to the quarantine table
+# criticality: warn  -> the row stays in the silver table and is flagged
+#
+# To add a rule, append an entry here. No pipeline code needs to change.
+# String values inside "allowed" lists are written as quoted SQL literals.
+
+- name: meter_id_is_present
+  criticality: error
+  description: Every reading must carry the meter it came from.
+  check:
+    function: is_not_null
+    arguments:
+      column: meter_id
+
+- name: reading_ts_is_present
+  criticality: error
+  description: Every reading must carry the time it was taken.
+  check:
+    function: is_not_null
+    arguments:
+      column: reading_ts
+
+- name: kwh_used_is_present
+  criticality: error
+  description: Energy use must be recorded.
+  check:
+    function: is_not_null
+    arguments:
+      column: kwh_used
+
+- name: kwh_used_is_not_negative
+  criticality: error
+  description: A meter cannot report negative energy use.
+  check:
+    function: is_not_less_than
+    arguments:
+      column: kwh_used
+      limit: 0
+
+- name: kwh_used_has_no_spike
+  criticality: error
+  description: More than 50 kWh in one 15-minute interval is not possible for a home.
+  check:
+    function: is_not_greater_than
+    arguments:
+      column: kwh_used
+      limit: 50
+
+- name: voltage_is_in_range
+  criticality: error
+  description: Household voltage should stay between 200 V and 260 V.
+  check:
+    function: is_in_range
+    arguments:
+      column: voltage
+      min_limit: 200
+      max_limit: 260
+      allow_nulls: false
+
+- name: tariff_plan_is_known
+  criticality: error
+  description: The tariff plan must be one of the plans the utility offers.
+  check:
+    function: is_not_null_and_is_in_list
+    arguments:
+      column: tariff_plan
+      allowed:
+        - "'standard'"
+        - "'time_of_use'"
+        - "'prepaid'"
+
+- name: zone_is_known
+  criticality: error
+  description: The zone must be one of the zones the utility serves.
+  check:
+    function: is_not_null_and_is_in_list
+    arguments:
+      column: zone
+      allowed:
+        - "'north'"
+        - "'south'"
+        - "'east'"
+        - "'west'"
+
+- name: reading_ts_is_not_in_future
+  criticality: error
+  description: A reading cannot be dated after the time it is processed.
+  check:
+    function: is_not_in_future
+    arguments:
+      column: reading_ts
+
+- name: reading_is_not_duplicate
+  criticality: error
+  description: One meter should have only one reading per timestamp.
+  check:
+    function: is_unique
+    arguments:
+      columns:
+        - meter_id
+        - reading_ts
+      nulls_distinct: true
+
+- name: kwh_used_is_typical_for_home
+  criticality: warn
+  description: More than 5 kWh in 15 minutes is unusual for a home and worth a look.
+  check:
+    function: sql_expression
+    arguments:
+      expression: kwh_used IS NULL OR kwh_used <= 5
+      msg: kwh_used is above the typical household level of 5 kWh per interval
+      columns:
+        - kwh_used
+
+- name: voltage_is_near_nominal
+  criticality: warn
+  description: Voltage outside 216 V to 244 V is still valid but worth watching.
+  check:
+    function: sql_expression
+    arguments:
+      expression: voltage IS NULL OR (voltage >= 216 AND voltage <= 244)
+      msg: voltage is outside the nominal band of 216 V to 244 V
+      columns:
+        - voltage

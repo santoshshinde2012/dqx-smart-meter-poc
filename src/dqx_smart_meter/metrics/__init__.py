@@ -1,0 +1,1 @@
+"""Gold quality summary aggregation."""
