@@ -2,28 +2,91 @@
 
 [![Buy Me A Coffee](https://img.shields.io/badge/Buy%20Me%20A%20Coffee-support-yellow?logo=buy-me-a-coffee)](https://buymeacoffee.com/santoshshin)
 
-A small, end-to-end data quality gate for household smart meter readings, built with **Databricks Labs DQX** and PySpark.
+A small, end-to-end data quality gate for household smart meter readings, built with **Databricks Labs DQX** and PySpark. Declarative YAML rules check every reading, clean rows move on to silver, broken rows are quarantined with the exact reason, and gold tables summarise data quality for dashboards. The same pipeline runs locally with PySpark and on Databricks Free Edition with Delta tables.
 
-## The problem
+## Architecture
 
-Smart meters send a reading every 15 minutes. Some readings arrive broken: the meter ID is missing, the energy use is negative or impossibly high, the voltage is out of range, the tariff or zone is unknown, the timestamp is in the future, or the same reading arrives twice. If these rows reach reports, totals and alerts are wrong, and nobody knows which rows caused it.
-
-## What this project does
-
-1. Builds a deterministic synthetic dataset of about 490 readings from 10 homes in 4 zones, with clean rows and a few realistic defects.
-2. Loads simple quality rules from a YAML file (`config/smart_meter_checks.yml`).
-3. Uses DQX to check every row and split the data:
-   - **Silver**: valid readings. Rows that only break a `warn` rule stay here and are flagged.
-   - **Quarantine**: broken readings, each with the exact DQX `_errors` details and readable `failure_reasons`.
-4. Builds **gold** quality summaries: overall counts and rates, failures by rule, and quality by zone. These tables are ready for a dashboard.
-
+```mermaid
+flowchart LR
+    B["Bronze<br/>Smart meter readings<br/>(synthetic)"] --> R["DQX declarative rules<br/>config/smart_meter_checks.yml"]
+    R --> G{"DQX quality gate"}
+    G -->|"passes all error rules"| S["Silver<br/>silver_valid_readings<br/>warnings flagged"]
+    G -->|"breaks an error rule"| Q["Quarantine<br/>quarantine_readings<br/>_errors + failure_reasons"]
+    S --> GOLD["Gold quality summaries<br/>gold_quality_summary<br/>gold_quality_by_rule<br/>gold_quality_by_zone"]
+    Q --> GOLD
 ```
-bronze readings ──► DQX quality gate ──┬──► silver_valid_readings   (clean, warnings flagged)
-   (synthetic)      (YAML rules)       ├──► quarantine_readings     (broken rows + reasons)
-                                       └──► gold_quality_summary   (counts, pass rate,
-                                            gold_quality_by_rule    failures by rule,
-                                            gold_quality_by_zone    quality by zone)
-```
+
+## Why this matters
+
+Smart meters send a reading every 15 minutes. Some readings arrive broken: the meter ID is missing, the energy use is negative or impossibly high, the voltage is out of range, the tariff or zone is unknown, the timestamp is in the future, or the same reading arrives twice.
+
+If these rows reach reports, totals and alerts are wrong, and nobody knows which rows caused it. A quality gate fixes this in a simple way:
+
+- Bad rows are kept out of the clean table, not silently dropped.
+- Every quarantined row says exactly which rule it broke and why.
+- Summary tables show how much data passed and which rules fail most, so problems are easy to spot and fix at the source.
+
+## Live Databricks Free Edition snapshots
+
+The pipeline ran on serverless compute in Databricks Free Edition and wrote six Delta tables to `workspace.dqx_smart_meter_poc`.
+
+**Catalog Explorer: the six tables created by the quality gate**
+
+![Catalog Explorer showing the six smart meter quality gate tables](docs/images/01-catalog-tables.png)
+
+The schema holds the bronze input, the silver valid readings, the quarantine table and the three gold summary tables.
+
+**Quarantine table: every broken row with its failure reasons**
+
+![SQL Editor query on quarantine_readings showing failed rules and failure reasons](docs/images/02-quarantine-errors.png)
+
+Rows 1 to 6 have no meter ID. Other rows show an unknown zone, a negative energy use, a voltage out of range, a duplicate reading, and a timestamp in the future. Each row keeps the failed rule names and a readable reason.
+
+**Gold quality by rule: how many rows failed each rule**
+
+![SQL Editor query on gold_quality_by_rule ordered by failed rows](docs/images/03-gold-quality-summary.png)
+
+Warning rules (`kwh_used_is_typical_for_home`, `voltage_is_near_nominal`) flag rows that stay in silver. Error rules, such as duplicate readings and voltage out of range, send rows to quarantine.
+
+## Verified run results
+
+The local PySpark run and the Databricks Free Edition run produced identical counts.
+
+| Measure | Rows | Share of input |
+| --- | --- | --- |
+| Input readings (bronze) | 488 | 100.00% |
+| Valid readings (silver) | 427 | 87.50% pass rate |
+| Quarantined readings | 61 | 12.50% quarantine rate |
+| Rows with a warning (kept in silver) | 35 | 7.17% |
+
+Failures by rule (`gold_quality_by_rule`):
+
+| Rule | Level | Failed rows |
+| --- | --- | --- |
+| `reading_is_not_duplicate` | error | 16 |
+| `voltage_is_in_range` | error | 8 |
+| `meter_id_is_present` | error | 6 |
+| `tariff_plan_is_known` | error | 6 |
+| `kwh_used_is_not_negative` | error | 6 |
+| `zone_is_known` | error | 5 |
+| `reading_ts_is_present` | error | 5 |
+| `kwh_used_has_no_spike` | error | 5 |
+| `reading_ts_is_not_in_future` | error | 4 |
+| `kwh_used_is_typical_for_home` | warn | 19 |
+| `voltage_is_near_nominal` | warn | 16 |
+
+One row can break more than one rule, so rule counts can add up to more than the 61 quarantined rows.
+
+Quality by zone (`gold_quality_by_zone`):
+
+| Zone | Input | Valid | Quarantined | Warnings | Pass rate |
+| --- | --- | --- | --- | --- | --- |
+| north | 144 | 129 | 15 | 9 | 89.58% |
+| south | 146 | 124 | 22 | 12 | 84.93% |
+| east | 98 | 84 | 14 | 6 | 85.71% |
+| west | 95 | 90 | 5 | 8 | 94.74% |
+| unknown | 3 | 0 | 3 | 0 | 0.00% |
+| central | 2 | 0 | 2 | 0 | 0.00% |
 
 ## Quality rules
 
@@ -44,7 +107,41 @@ bronze readings ──► DQX quality gate ──┬──► silver_valid_readi
 
 `error` rows go to quarantine. `warn` rows stay in silver and are flagged in `warning_rules`.
 
-## Quick start (local)
+## SOLID architecture
+
+| Principle | Where |
+| --- | --- |
+| Single Responsibility | Each module has one job: `domain/models.py` (immutable models), `data/generator.py` (synthetic readings), `rules/loader.py` (YAML rule loading and validation), `engine/dqx_engine.py` (DQX execution and split), `metrics/summary.py` (gold summary math), `storage/sinks.py` (writing outputs), `container.py` (wiring), and a thin `cli.py`. |
+| Open/Closed | A new rule is added by editing `config/smart_meter_checks.yml` only. A new destination, such as another file format, is added as a new `TableSink` class in `storage/sinks.py`. `pipeline.py` does not change in either case. |
+| Liskov Substitution | `ParquetTableSink` and `SparkTableSink` can replace each other, and every `ReadingSource` (synthetic, Parquet, table) returns a readings DataFrame with the same columns. |
+| Interface Segregation | The interfaces in `domain/ports.py` are small and focused: `ReadingSource`, `RuleRepository`, `QualityGateEngine`, `GateResult`, `SummaryAggregator`, `TableSink`. |
+| Dependency Inversion | `QualityGatePipeline` in `pipeline.py` depends only on those interfaces. `container.py` chooses and injects the concrete classes. |
+
+## Project layout
+
+```
+config/smart_meter_checks.yml     declarative DQX rules
+src/dqx_smart_meter/
+  domain/models.py                immutable domain models
+  domain/ports.py                 small Protocol interfaces
+  data/generator.py               synthetic readings and reading sources
+  rules/loader.py                 YAML rule loader and validator
+  engine/dqx_engine.py            DQX engine adapter and split
+  metrics/summary.py              gold summary aggregator
+  storage/sinks.py                Parquet and catalog table sinks
+  pipeline.py                     orchestrator
+  container.py                    composition root
+  reporting.py                    text report
+  cli.py                          local entrypoint
+notebooks/run_smart_meter_gate.py Databricks notebook entrypoint
+databricks/run_on_free_edition.sh upload and run on Databricks
+tests/                            unit and end-to-end tests
+docs/images/                      Databricks Free Edition snapshots
+```
+
+## Quickstart
+
+### Local PySpark run
 
 You need Python 3.10 to 3.12 and Java 17 or newer.
 
@@ -77,7 +174,7 @@ Quarantine rate:   12.50%
 
 Local runs use a mock workspace client, which is the approach the DQX maintainers suggest for local testing. See the license note below.
 
-## Run on Databricks Free Edition
+### Databricks Free Edition run
 
 The notebook `notebooks/run_smart_meter_gate.py` runs the same pipeline on serverless compute and writes Delta tables to `workspace.dqx_smart_meter_poc`.
 
@@ -89,8 +186,6 @@ databricks/run_on_free_edition.sh <profile>
 
 The script uploads the project to your workspace folder and submits the notebook as a one-time serverless run. You can also import the notebook by hand and run it.
 
-Output tables in `workspace.dqx_smart_meter_poc`:
-
 | Table | Layer | Content |
 | --- | --- | --- |
 | `bronze_meter_readings` | Bronze | Synthetic input readings |
@@ -100,40 +195,7 @@ Output tables in `workspace.dqx_smart_meter_poc`:
 | `gold_quality_by_rule` | Gold | Failed rows per rule and criticality |
 | `gold_quality_by_zone` | Gold | Input, valid, quarantined, warnings and pass rate per zone |
 
-The three gold tables can be used directly as sources for a dashboard.
-
-## Project layout
-
-```
-config/smart_meter_checks.yml     declarative DQX rules
-src/dqx_smart_meter/
-  domain/models.py                immutable domain models
-  domain/ports.py                 small Protocol interfaces
-  data/generator.py               synthetic readings and reading sources
-  rules/loader.py                 YAML rule loader and validator
-  engine/dqx_engine.py            DQX engine adapter and split
-  metrics/summary.py              gold summary aggregator
-  storage/sinks.py                Parquet and catalog table sinks
-  pipeline.py                     orchestrator
-  container.py                    composition root
-  reporting.py                    text report
-  cli.py                          local entrypoint
-notebooks/run_smart_meter_gate.py Databricks notebook entrypoint
-databricks/run_on_free_edition.sh upload and run on Databricks
-tests/                            unit and end-to-end tests
-```
-
-## How SOLID principles are applied
-
-| Principle | Where |
-| --- | --- |
-| Single Responsibility | Each module has one job: models (`domain`), data generation (`data`), rule loading (`rules`), DQX execution (`engine`), summary math (`metrics`), writing outputs (`storage`), wiring (`container`), and the thin `cli`. |
-| Open/Closed | A new rule is added by editing the YAML file only. A new destination, such as another file format, is added as a new `TableSink` class. The pipeline does not change in either case. |
-| Liskov Substitution | `ParquetTableSink` and `SparkTableSink` can replace each other, and every `ReadingSource` (synthetic, Parquet, table) returns a readings DataFrame with the same columns. |
-| Interface Segregation | The interfaces in `domain/ports.py` are small and focused: `ReadingSource`, `RuleRepository`, `QualityGateEngine`, `GateResult`, `SummaryAggregator`, `TableSink`. |
-| Dependency Inversion | `QualityGatePipeline` depends only on those interfaces. `container.py` chooses and injects the concrete classes. |
-
-## Budget and compute needs
+## Budget, compute and license
 
 | Option | What you need | Cost |
 | --- | --- | --- |
