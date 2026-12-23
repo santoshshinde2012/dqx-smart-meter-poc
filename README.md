@@ -147,7 +147,9 @@ You need Python 3.10 to 3.12 and Java 17 or newer.
 
 ```bash
 make setup      # creates .venv and installs the project with dev tools
-make run        # runs the full quality gate and writes Parquet tables to output/
+make all        # runs full E2E: 13-rule gate, 5k/25k/50k benchmark, DQProfiler & stress suite
+make run        # runs the core quality gate and writes Parquet tables to output/
+make benchmark  # runs the 5k/25k/50k overhead benchmark & stress suite
 make test       # runs pytest
 make lint       # runs ruff check and ruff format --check
 ```

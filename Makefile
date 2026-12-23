@@ -3,7 +3,7 @@ PYTHON ?= .venv/bin/python
 export PYSPARK_PYTHON := $(abspath $(PYTHON))
 export PYSPARK_DRIVER_PYTHON := $(abspath $(PYTHON))
 
-.PHONY: setup run test lint format check clean
+.PHONY: setup run benchmark test lint format check all clean
 
 setup:
 	uv venv --python 3.12 .venv
@@ -23,7 +23,13 @@ format:
 run:
 	PYTHONPATH=src $(PYTHON) -m dqx_smart_meter.cli --output output
 
+benchmark:
+	PYTHONPATH=src $(PYTHON) scripts/run_all.py --output output --tiers 5000,25000,50000
+
+all:
+	PYTHONPATH=src $(PYTHON) scripts/run_all.py --output output
+
 check: lint test run
 
 clean:
-	rm -rf output data spark-warehouse metastore_db derby.log
+	rm -rf output data spark-warehouse metastore_db derby.log .pytest_cache .ruff_cache

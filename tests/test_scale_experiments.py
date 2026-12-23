@@ -44,3 +44,23 @@ def test_scale_overhead_benchmark_suite(spark: SparkSession, tmp_path: Path) -> 
         assert tier.plain_rows_per_sec > 0
         assert tier.dqx_rows_per_sec > 0
     assert report.edge_case_stress.all_passed is True
+
+
+def test_end_to_end_orchestrator_runs_all_stages(spark, tmp_path: Path) -> None:
+    from dqx_smart_meter.e2e import DqxEndToEndOrchestrator
+
+    summary_out = tmp_path / "e2e_summary.json"
+    summary = DqxEndToEndOrchestrator(
+        spark=spark,
+        rules_path=RULES_PATH,
+        output_dir=tmp_path / "out",
+        scale_tiers=(200, 400),
+    ).run(summary_out=summary_out)
+
+    assert summary.all_passed is True
+    assert summary.scale_tiers_completed == 2
+    assert summary.profiler_candidate_rules > 0
+    assert summary.stress_null_spike_quarantined == 100
+    assert summary.stress_cross_column_quarantined == 20
+    assert summary.stress_schema_drift_preserved is True
+    assert summary_out.exists()
