@@ -89,7 +89,7 @@ def build_scaled_meter_dataframe(spark: SparkSession, total_rows: int) -> DataFr
     both valid and quarantine paths do real work at every scale tier.
     """
     base = spark.range(1, total_rows + 1)
-    base_ts = F.to_timestamp(F.lit("2025-01-01 00:00:00"))
+    base_ts = F.timestamp_seconds(F.lit(0))
     return base.select(
         F.when((F.col("id") % 50) == 0, F.lit(None).cast("string"))
         .otherwise(F.concat(F.lit("MTR-"), F.lpad((F.col("id") % 500).cast("string"), 4, "0")))
@@ -182,9 +182,7 @@ class DqxScaleOverheadBenchmark:
         valid_rows = self._spark.read.parquet(str(dqx_valid_out)).count()
         quarantined_rows = self._spark.read.parquet(str(dqx_quar_out)).count()
         warning_rows = (
-            self._spark.read.parquet(str(dqx_valid_out))
-            .filter(F.size(F.col("warning_rules")) > 0)
-            .count()
+            self._spark.read.parquet(str(dqx_valid_out)).filter(F.size(F.col("warning_rules")) > 0).count()
         )
 
         overhead_ms = round(dqx_ms - plain_ms, 2)
@@ -217,13 +215,15 @@ class DqxProfilerDiscoveryExperiment:
 
     def run(self) -> ProfilerDiscoveryResult:
         ws = local_workspace_client()
-        base_ts = F.to_timestamp(F.lit("2025-01-01 00:00:00"))
+        base_ts = F.timestamp_seconds(F.lit(0))
         clean_df = self._spark.range(1, self._baseline_rows + 1).select(
             F.concat(F.lit("MTR-"), F.lpad((F.col("id") % 100).cast("string"), 4, "0")).alias("meter_id"),
             (base_ts + F.expr("INTERVAL 1 MINUTE") * F.col("id")).alias("reading_ts"),
             F.round(F.lit(0.8) + (F.col("id") % 12) * F.lit(0.1), 2).alias("kwh_used"),
             F.round(F.lit(228.0) + (F.col("id") % 5) * F.lit(1.0), 1).alias("voltage"),
-            F.when((F.col("id") % 2) == 0, F.lit("standard")).otherwise(F.lit("time_of_use")).alias("tariff_plan"),
+            F.when((F.col("id") % 2) == 0, F.lit("standard"))
+            .otherwise(F.lit("time_of_use"))
+            .alias("tariff_plan"),
             F.when((F.col("id") % 2) == 0, F.lit("north")).otherwise(F.lit("south")).alias("zone"),
         )
 
@@ -240,7 +240,10 @@ class DqxProfilerDiscoveryExperiment:
         quar_pct = round((quar_cnt / self._eval_rows) * 100.0, 1) if self._eval_rows > 0 else 0.0
 
         names = [
-            f"{c.get('check', {}).get('function', 'unknown')}({c.get('check', {}).get('arguments', {}).get('column', '')})"
+            (
+                f"{c.get('check', {}).get('function', 'unknown')}"
+                f"({c.get('check', {}).get('arguments', {}).get('column', '')})"
+            )
             for c in candidate_checks
         ]
         return ProfilerDiscoveryResult(
@@ -263,7 +266,7 @@ class DqxEdgeCaseStressExperiment:
         self._engine = DqxQualityGateEngine(spark=spark, workspace_client_factory=local_workspace_client)
 
     def run(self) -> EdgeCaseStressResult:
-        base_ts = F.to_timestamp(F.lit("2025-01-01 00:00:00"))
+        base_ts = F.timestamp_seconds(F.lit(0))
 
         null_df = self._spark.range(1, 201).select(
             F.when(F.col("id") <= 50, F.lit(None).cast("string"))
