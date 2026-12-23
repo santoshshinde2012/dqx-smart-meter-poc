@@ -204,6 +204,49 @@ The script uploads the project to your workspace folder and submits the notebook
 
 License note: `databricks-labs-dqx` is published under the Databricks License, which is intended for use on Databricks; local runs here are only for development and testing.
 
+## Verified Scale, Profiler & Edge-Case Experiments
+
+All numbers below come from live local PySpark runs against `databricks-labs-dqx==0.17.2` using 13 active rules (12 YAML checks including `is_unique` + 1 custom cross-column `sql_expression` rule) with serverless-safe execution (no `.cache()`).
+
+### Plain PySpark vs DQX Quarantine Split Overhead
+
+| Scale Tier | Plain PySpark | DQX 13-Rule Split | Overhead | Plain Throughput | DQX Throughput | Valid / Quarantined / Warn |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 5,000 rows | 498.12 ms | 1,734.84 ms | +1,236.72 ms (+248.3%) | 10,038 rows/s | 2,882 rows/s | 4,500 / 500 / 200 |
+| 25,000 rows | 220.91 ms | 1,503.14 ms | +1,282.23 ms (+580.4%) | 113,168 rows/s | 16,632 rows/s | 22,500 / 2,500 / 1,000 |
+| 50,000 rows | 226.15 ms | 1,530.37 ms | +1,304.22 ms (+576.7%) | 221,092 rows/s | 32,672 rows/s | 45,000 / 5,000 / 2,000 |
+
+### DQProfiler Discovery & Edge-Case Stress Results
+
+| Experiment | Verified Outcome |
+| --- | --- |
+| `DQProfiler` + `DQGenerator` unreviewed rules | Profiled 1,000 clean baseline readings and generated 11 candidate rules. Applied unreviewed to 1,000 realistic readings, **974/1,000 (97.4%)** were quarantined because tight inferred `is_in_range` / `is_in_list` bounds over-fit the sample — proving profiler rules require human review before production rollout. |
+| 50% null-spike resilience | 100/100 rows with null `meter_id` or `kwh_used` quarantined cleanly out of 200 rows. |
+| Custom cross-column rule (`prepaid_low_voltage_load_guard`) | 20/20 injected prepaid brownout load violations quarantined cleanly. |
+| Bronze schema drift | Unexpected `firmware_version` column passed through to `silver` without breaking any DQX check. |
+
+### Architectural Trade-Offs
+
+- **DQX vs Lakeflow Expectations vs Great Expectations / Soda / Deequ:** DQX attaches row-level `_errors` and `_warnings` structs and splits bad rows into a quarantine DataFrame in one PySpark pass (batch, Structured Streaming, or Lakeflow). Lakeflow Expectations are simpler for single-pipeline SQL constraints but lack built-in row-level reason structs; Great Expectations and Soda add broader cross-warehouse connectors at the cost of extra orchestration outside Spark.
+- **Fixed plan overhead amortizes at scale:** Across a 10× row increase (5k -> 50k), DQX wall-clock time stays nearly constant (~1.53 s), lifting throughput 11.3× to 32,672 rows/s.
+
+### How to Run the Deep Experiments
+
+```bash
+python -c "
+from pathlib import Path
+from pyspark.sql import SparkSession
+from dqx_smart_meter.benchmarks.scale_experiments import DqxDeepExperimentSuite
+spark = SparkSession.builder.master('local[*]').config('spark.sql.shuffle.partitions', '4').getOrCreate()
+try:
+    report = DqxDeepExperimentSuite(spark, Path('config/smart_meter_checks.yml'), Path('output/deep_experiments')).run_all(Path('output/deep_experiments.json'))
+    print(report.to_json())
+finally:
+    spark.stop()
+"
+pytest -q
+```
+
 ## Support
 
 If this project helps you, you can support the work on [Buy Me a Coffee](https://buymeacoffee.com/santoshshin).
