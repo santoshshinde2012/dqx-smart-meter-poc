@@ -157,6 +157,18 @@ Rows 1 to 6 have no meter ID. Other rows show an unknown zone, a negative energy
 
 Warning rules (`kwh_used_is_typical_for_home`, `voltage_is_near_nominal`) flag rows that stay in silver. Error rules, such as duplicate readings and voltage out of range, send rows to quarantine.
 
+**Multi-scale overhead: plain PySpark ingest vs the 13-rule DQX gate (5k / 25k / 50k rows)**
+
+![Local terminal output of the 5,000, 25,000 and 50,000 row scale benchmark comparing plain PySpark ingest with the 13-rule DQX quarantine gate](docs/images/04-multi-scale-overhead.png)
+
+Live local `python scripts/run_all.py --scale-benchmark` output. Across **5,000**, **25,000**, and **50,000** rows, the 13-rule DQX gate takes **1,219.7 ms**, **1,271.9 ms**, and **1,392.0 ms**, so its fixed rule-planning and split overhead is spread over more rows as the batch grows. DQX throughput rises from **4,099 rows/s** at 5,000 rows to **35,921 rows/s** at 50,000 rows, about **8.8x**. Valid / quarantined counts stay at the expected 90% / 10% split (**4,500 / 500**, **22,500 / 2,500**, **45,000 / 5,000**).
+
+**Profiler rules and edge-case stress suite**
+
+![Local terminal output of the DQProfiler and DQGenerator unreviewed-rule experiment and the null-spike, cross-column and schema-drift stress suite](docs/images/05-profiler-and-stress-suite.png)
+
+Live local `python scripts/run_all.py --profiler-and-stress` output. `DQProfiler` profiles **1,000** rows and `DQGenerator` creates **11** candidate rules with tight inferred bounds. Applied without review, those rules falsely quarantine **974 / 1,000 (97.4%)** clean rows, so only **26 / 1,000** pass. This shows profiler output needs human review before it is enforced. The hand-curated 13-rule gate passes every stress test: **100 / 100** null rows are quarantined in the 50% null-spike surge, **20 / 20** cross-column outage violations (`kwh > 0` and `voltage = 0`) are quarantined, and an unexpected `firmware_version` column from upstream schema drift is preserved in silver.
+
 ---
 
 ## Verified Run Results
@@ -303,10 +315,12 @@ License note: `databricks-labs-dqx` is published under the Databricks License, w
 │   └── run_smart_meter_gate.py      Databricks notebook entry point
 ├── databricks/
 │   └── run_on_free_edition.sh       Upload and run on Databricks Free Edition
-├── docs/images/                     Three Databricks Free Edition snapshots
+├── docs/images/                     Three Databricks Free Edition snapshots and two local experiment snapshots
 │   ├── 01-catalog-tables.png
 │   ├── 02-quarantine-errors.png
-│   └── 03-gold-quality-summary.png
+│   ├── 03-gold-quality-summary.png
+│   ├── 04-multi-scale-overhead.png
+│   └── 05-profiler-and-stress-suite.png
 └── tests/                           Unit, pipeline, and scale experiment tests
 ```
 
