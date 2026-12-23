@@ -1,8 +1,23 @@
 # Smart Meter Quality Gate with Databricks Labs DQX
 
-[![Buy Me A Coffee](https://img.shields.io/badge/Buy%20Me%20A%20Coffee-support-yellow?logo=buy-me-a-coffee)](https://buymeacoffee.com/santoshshin)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support-FFDD00?logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/santoshshin)
+[![Python](https://img.shields.io/badge/Python-3.10%20to%203.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![DQX](https://img.shields.io/badge/Databricks%20Labs%20DQX-0.17.2-FF3621)](https://github.com/databrickslabs/dqx)
+[![PySpark](https://img.shields.io/badge/PySpark-3.5-E25A1C?logo=apachespark&logoColor=white)](https://spark.apache.org/)
 
-A small, end-to-end data quality gate for household smart meter readings, built with **Databricks Labs DQX** and PySpark. Declarative YAML rules check every reading, clean rows move on to silver, broken rows are quarantined with the exact reason, and gold tables summarise data quality for dashboards. The same pipeline runs locally with PySpark and on Databricks Free Edition with Delta tables.
+A small, end-to-end data quality gate for household smart meter readings, built with **Databricks Labs DQX** and PySpark, that runs fully locally with one command and also runs on Databricks Free Edition.
+
+## The Problem
+
+Smart meters send a reading every 15 minutes. Some readings arrive broken: the meter ID is missing, the energy use is negative or impossibly high, the voltage is out of range, the tariff or zone is unknown, the timestamp is in the future, or the same reading arrives twice.
+
+If these rows reach reports, totals and alerts are wrong, and nobody knows which rows caused it. A quality gate fixes this in a simple way:
+
+- Bad rows are kept out of the clean table, not silently dropped.
+- Every quarantined row says exactly which rule it broke and why.
+- Summary tables show how much data passed and which rules fail most, so problems are easy to spot and fix at the source.
+
+---
 
 ## Architecture
 
@@ -16,15 +31,109 @@ flowchart LR
     Q --> GOLD
 ```
 
-## Why this matters
+---
 
-Smart meters send a reading every 15 minutes. Some readings arrive broken: the meter ID is missing, the energy use is negative or impossibly high, the voltage is out of range, the tariff or zone is unknown, the timestamp is in the future, or the same reading arrives twice.
+## Prerequisites and Local Setup
 
-If these rows reach reports, totals and alerts are wrong, and nobody knows which rows caused it. A quality gate fixes this in a simple way:
+| Requirement | Needed for | Notes |
+| --- | --- | --- |
+| Python 3.10, 3.11, or 3.12 | Everything | DQX 0.17.2 and PySpark 3.5 do not support Python 3.13 here (`requires-python = ">=3.10,<3.13"`) |
+| Java 17 or newer | PySpark | Set `JAVA_HOME` if `java` is not on your `PATH` |
+| [uv](https://docs.astral.sh/uv/) | `make setup` | Or use plain `python3 -m venv` and `pip` (see below) |
+| make | Convenience targets | Every target also has a direct command listed below |
+| Databricks CLI | Optional | Only for the Databricks Free Edition run |
 
-- Bad rows are kept out of the clean table, not silently dropped.
-- Every quarantined row says exactly which rule it broke and why.
-- Summary tables show how much data passed and which rules fail most, so problems are easy to spot and fix at the source.
+From a fresh clone:
+
+```bash
+git clone https://github.com/santoshshinde2012/dqx-smart-meter-poc.git
+cd dqx-smart-meter-poc
+make setup      # creates .venv with Python 3.12 and installs the project with dev tools
+```
+
+Without `make` and `uv`:
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -e ".[dev]"
+```
+
+---
+
+## Run End to End Locally
+
+One command runs the synthetic smart meter generation, the 13-rule Bronze/Silver/Quarantine gate, the 5k/25k/50k overhead benchmark, the `DQProfiler` + `DQGenerator` demo, and the null-spike, cross-column, and schema-drift stress tests in a single local `SparkSession`:
+
+```bash
+make all
+# same as: PYTHONPATH=src .venv/bin/python scripts/run_all.py --output output
+```
+
+Verified summary output (exit code `0`):
+
+```text
+================================================================
+Databricks Labs DQX Smart Meter Gate — End-to-End Summary [PASS]
+================================================================
+  Core 13-rule gate    : 488 in -> 427 valid / 61 quarantined (35 warnings)
+  Scale overhead tiers : 3 tiers benchmarked
+  DQProfiler demo      : 11 generated rules -> 97.4% unreviewed quarantine
+  Null-spike stress    : 100/100 quarantined
+  Cross-column stress  : 20/20 quarantined
+  Schema drift guard   : PASS
+  Elapsed time         : 21.68s
+  Deep experiments JSON: output/deep_experiments.json
+================================================================
+```
+
+Elapsed time varies by machine.
+
+### Individual steps
+
+| Command | Direct equivalent | What it does |
+| --- | --- | --- |
+| `make run` | `PYTHONPATH=src .venv/bin/python -m dqx_smart_meter.cli --output output` | Runs the core quality gate and writes six Parquet tables to `output/` |
+| `make benchmark` | `PYTHONPATH=src .venv/bin/python scripts/run_all.py --output output --tiers 5000,25000,50000` | Runs the full end-to-end suite, including the 5k/25k/50k overhead benchmark and stress tests |
+| `make test` | `.venv/bin/python -m pytest -q` | Test suite (33 tests) |
+| `make lint` | `ruff check .` and `ruff format --check .` | Lint and format check |
+| `make check` | lint + test + run | Local quality check before sharing changes |
+| `make clean` | `rm -rf output data spark-warehouse metastore_db derby.log ...` | Removes generated tables and tool caches |
+
+The core gate prints a report like this:
+
+```text
+Input rows:        488
+Valid (silver):    427
+Quarantined:       61
+Rows with warning: 35
+Pass rate:         87.50%
+Quarantine rate:   12.50%
+```
+
+Local runs use a mock workspace client, which is the approach the DQX maintainers suggest for local testing. See the license note below.
+
+### Databricks Free Edition run
+
+The notebook `notebooks/run_smart_meter_gate.py` runs the same pipeline on serverless compute and writes Delta tables to `workspace.dqx_smart_meter_poc`.
+
+With the Databricks CLI configured for your workspace:
+
+```bash
+databricks/run_on_free_edition.sh <profile>
+```
+
+The script uploads the project to your workspace folder and submits the notebook as a one-time serverless run. You can also import the notebook by hand and run it.
+
+| Table | Layer | Content |
+| --- | --- | --- |
+| `bronze_meter_readings` | Bronze | Synthetic input readings |
+| `silver_valid_readings` | Silver | Valid readings with DQX `_warnings` and `warning_rules` |
+| `quarantine_readings` | Quarantine | Broken readings with `_errors`, `failure_reasons` and `failed_rules` |
+| `gold_quality_summary` | Gold | Input, valid, quarantined and warning counts, pass rate, quarantine rate |
+| `gold_quality_by_rule` | Gold | Failed rows per rule and criticality |
+| `gold_quality_by_zone` | Gold | Input, valid, quarantined, warnings and pass rate per zone |
+
+---
 
 ## Live Databricks Free Edition snapshots
 
@@ -48,7 +157,9 @@ Rows 1 to 6 have no meter ID. Other rows show an unknown zone, a negative energy
 
 Warning rules (`kwh_used_is_typical_for_home`, `voltage_is_near_nominal`) flag rows that stay in silver. Error rules, such as duplicate readings and voltage out of range, send rows to quarantine.
 
-## Verified run results
+---
+
+## Verified Run Results
 
 The local PySpark run and the Databricks Free Edition run produced identical counts.
 
@@ -88,6 +199,8 @@ Quality by zone (`gold_quality_by_zone`):
 | unknown | 3 | 0 | 3 | 0 | 0.00% |
 | central | 2 | 0 | 2 | 0 | 0.00% |
 
+---
+
 ## Quality rules
 
 | Rule | Check | Level | Meaning |
@@ -107,116 +220,19 @@ Quality by zone (`gold_quality_by_zone`):
 
 `error` rows go to quarantine. `warn` rows stay in silver and are flagged in `warning_rules`.
 
-## SOLID architecture
+---
 
-| Principle | Where |
-| --- | --- |
-| Single Responsibility | Each module has one job: `domain/models.py` (immutable models), `data/generator.py` (synthetic readings), `rules/loader.py` (YAML rule loading and validation), `engine/dqx_engine.py` (DQX execution and split), `metrics/summary.py` (gold summary math), `storage/sinks.py` (writing outputs), `container.py` (wiring), and a thin `cli.py`. |
-| Open/Closed | A new rule is added by editing `config/smart_meter_checks.yml` only. A new destination, such as another file format, is added as a new `TableSink` class in `storage/sinks.py`. `pipeline.py` does not change in either case. |
-| Liskov Substitution | `ParquetTableSink` and `SparkTableSink` can replace each other, and every `ReadingSource` (synthetic, Parquet, table) returns a readings DataFrame with the same columns. |
-| Interface Segregation | The interfaces in `domain/ports.py` are small and focused: `ReadingSource`, `RuleRepository`, `QualityGateEngine`, `GateResult`, `SummaryAggregator`, `TableSink`. |
-| Dependency Inversion | `QualityGatePipeline` in `pipeline.py` depends only on those interfaces. `container.py` chooses and injects the concrete classes. |
+## Verified Local Benchmarks and Trade-Offs
 
-## Project layout
-
-```
-config/smart_meter_checks.yml     declarative DQX rules
-src/dqx_smart_meter/
-  domain/models.py                immutable domain models
-  domain/ports.py                 small Protocol interfaces
-  data/generator.py               synthetic readings and reading sources
-  rules/loader.py                 YAML rule loader and validator
-  engine/dqx_engine.py            DQX engine adapter and split
-  metrics/summary.py              gold summary aggregator
-  storage/sinks.py                Parquet and catalog table sinks
-  pipeline.py                     orchestrator
-  container.py                    composition root
-  reporting.py                    text report
-  cli.py                          local entrypoint
-notebooks/run_smart_meter_gate.py Databricks notebook entrypoint
-databricks/run_on_free_edition.sh upload and run on Databricks
-tests/                            unit and end-to-end tests
-docs/images/                      Databricks Free Edition snapshots
-```
-
-## Quickstart
-
-### Local PySpark run
-
-You need Python 3.10 to 3.12 and Java 17 or newer.
-
-```bash
-make setup      # creates .venv and installs the project with dev tools
-make all        # runs full E2E: 13-rule gate, 5k/25k/50k benchmark, DQProfiler & stress suite
-make run        # runs the core quality gate and writes Parquet tables to output/
-make benchmark  # runs the 5k/25k/50k overhead benchmark & stress suite
-make test       # runs pytest
-make lint       # runs ruff check and ruff format --check
-```
-
-Without `make` and `uv`:
-
-```bash
-python3 -m venv .venv
-.venv/bin/pip install -e ".[dev]"
-PYTHONPATH=src .venv/bin/python -m dqx_smart_meter.cli
-.venv/bin/python -m pytest -q
-```
-
-The local runner prints a report like this:
-
-```
-Input rows:        488
-Valid (silver):    427
-Quarantined:       61
-Rows with warning: 35
-Pass rate:         87.50%
-Quarantine rate:   12.50%
-```
-
-Local runs use a mock workspace client, which is the approach the DQX maintainers suggest for local testing. See the license note below.
-
-### Databricks Free Edition run
-
-The notebook `notebooks/run_smart_meter_gate.py` runs the same pipeline on serverless compute and writes Delta tables to `workspace.dqx_smart_meter_poc`.
-
-With the Databricks CLI configured for your workspace:
-
-```bash
-databricks/run_on_free_edition.sh <profile>
-```
-
-The script uploads the project to your workspace folder and submits the notebook as a one-time serverless run. You can also import the notebook by hand and run it.
-
-| Table | Layer | Content |
-| --- | --- | --- |
-| `bronze_meter_readings` | Bronze | Synthetic input readings |
-| `silver_valid_readings` | Silver | Valid readings with DQX `_warnings` and `warning_rules` |
-| `quarantine_readings` | Quarantine | Broken readings with `_errors`, `failure_reasons` and `failed_rules` |
-| `gold_quality_summary` | Gold | Input, valid, quarantined and warning counts, pass rate, quarantine rate |
-| `gold_quality_by_rule` | Gold | Failed rows per rule and criticality |
-| `gold_quality_by_zone` | Gold | Input, valid, quarantined, warnings and pass rate per zone |
-
-## Budget, compute and license
-
-| Option | What you need | Cost |
-| --- | --- | --- |
-| Local PySpark dev and test | Python 3.10 to 3.12, Java 17+, about 2 GB of memory | Free |
-| Databricks Free Edition | Serverless compute, Delta tables in `workspace.dqx_smart_meter_poc`, optional dashboard | Free within Free Edition limits |
-
-License note: `databricks-labs-dqx` is published under the Databricks License, which is intended for use on Databricks; local runs here are only for development and testing.
-
-## Verified Scale, Profiler & Edge-Case Experiments
-
-All numbers below come from live local PySpark runs against `databricks-labs-dqx==0.17.2` using 13 active rules (12 YAML checks including `is_unique` + 1 custom cross-column `sql_expression` rule) with serverless-safe execution (no `.cache()`).
+All numbers below come from live local PySpark runs against `databricks-labs-dqx==0.17.2` using 13 active rules (12 YAML checks including `is_unique`, plus 1 custom cross-column `sql_expression` rule) with serverless-safe execution (no `.cache()`). Row counts are stable across runs. Millisecond timings and throughput change from run to run and from machine to machine, so treat them as indicative.
 
 ### Plain PySpark vs DQX Quarantine Split Overhead
 
-| Scale Tier | Plain PySpark | DQX 13-Rule Split | Overhead | Plain Throughput | DQX Throughput | Valid / Quarantined / Warn |
-| --- | ---: | ---: | ---: | ---: | ---: | --- |
-| 5,000 rows | 498.12 ms | 1,734.84 ms | +1,236.72 ms (+248.3%) | 10,038 rows/s | 2,882 rows/s | 4,500 / 500 / 200 |
-| 25,000 rows | 220.91 ms | 1,503.14 ms | +1,282.23 ms (+580.4%) | 113,168 rows/s | 16,632 rows/s | 22,500 / 2,500 / 1,000 |
-| 50,000 rows | 226.15 ms | 1,530.37 ms | +1,304.22 ms (+576.7%) | 221,092 rows/s | 32,672 rows/s | 45,000 / 5,000 / 2,000 |
+| Scale Tier | Valid / Quarantined / Warn | DQX Gate Time vs Plain PySpark |
+| --- | --- | --- |
+| 5,000 rows | 4,500 / 500 / 200 | DQX adds roughly 1 second of fixed rule-planning and split work |
+| 25,000 rows | 22,500 / 2,500 / 1,000 | DQX wall-clock time stays close to the 5,000-row run |
+| 50,000 rows | 45,000 / 5,000 / 2,000 | DQX wall-clock time stays close to the 5,000-row run |
 
 ### DQProfiler Discovery & Edge-Case Stress Results
 
@@ -230,25 +246,85 @@ All numbers below come from live local PySpark runs against `databricks-labs-dqx
 ### Architectural Trade-Offs
 
 - **DQX vs Lakeflow Expectations vs Great Expectations / Soda / Deequ:** DQX attaches row-level `_errors` and `_warnings` structs and splits bad rows into a quarantine DataFrame in one PySpark pass (batch, Structured Streaming, or Lakeflow). Lakeflow Expectations are simpler for single-pipeline SQL constraints but lack built-in row-level reason structs; Great Expectations and Soda add broader cross-warehouse connectors at the cost of extra orchestration outside Spark.
-- **Fixed plan overhead amortizes at scale:** Across a 10× row increase (5k -> 50k), DQX wall-clock time stays nearly constant (~1.53 s), lifting throughput 11.3× to 32,672 rows/s.
+- **Fixed plan overhead amortizes at scale:** Across a 10× row increase (5k -> 50k), DQX wall-clock time stays nearly constant (~1.53 s), so DQX throughput rises roughly in step with the row count (about 9× to 11× from 5k to 50k rows across local runs).
 
-### How to Run the Deep Experiments
+---
 
-```bash
-python -c "
-from pathlib import Path
-from pyspark.sql import SparkSession
-from dqx_smart_meter.benchmarks.scale_experiments import DqxDeepExperimentSuite
-spark = SparkSession.builder.master('local[*]').config('spark.sql.shuffle.partitions', '4').getOrCreate()
-try:
-    report = DqxDeepExperimentSuite(spark, Path('config/smart_meter_checks.yml'), Path('output/deep_experiments')).run_all(Path('output/deep_experiments.json'))
-    print(report.to_json())
-finally:
-    spark.stop()
-"
-pytest -q
+## SOLID Architecture
+
+| Principle | Where |
+| --- | --- |
+| Single Responsibility | Each module has one job: `domain/models.py` (immutable models), `data/generator.py` (synthetic readings), `rules/loader.py` (YAML rule loading and validation), `engine/dqx_engine.py` (DQX execution and split), `metrics/summary.py` (gold summary math), `storage/sinks.py` (writing outputs), `container.py` (wiring), and a thin `cli.py`. |
+| Open/Closed | A new rule is added by editing `config/smart_meter_checks.yml` only. A new destination, such as another file format, is added as a new `TableSink` class in `storage/sinks.py`. `pipeline.py` does not change in either case. |
+| Liskov Substitution | `ParquetTableSink` and `SparkTableSink` can replace each other, and every `ReadingSource` (synthetic, Parquet, table) returns a readings DataFrame with the same columns. |
+| Interface Segregation | The interfaces in `domain/ports.py` are small and focused: `ReadingSource`, `RuleRepository`, `QualityGateEngine`, `GateResult`, `SummaryAggregator`, `TableSink`. |
+| Dependency Inversion | `QualityGatePipeline` in `pipeline.py` depends only on those interfaces. `container.py` chooses and injects the concrete classes. |
+
+---
+
+## Budget and Compute Requirements
+
+| Option | What you need | Cost |
+| --- | --- | --- |
+| Local PySpark dev and test | Python 3.10 to 3.12, Java 17+, about 2 GB of memory | Free |
+| Databricks Free Edition | Serverless compute, Delta tables in `workspace.dqx_smart_meter_poc`, optional dashboard | Free within Free Edition limits |
+
+License note: `databricks-labs-dqx` is published under the Databricks License, which is intended for use on Databricks; local runs here are only for development and testing.
+
+---
+
+## Repository Structure
+
+```text
+.
+├── .github/FUNDING.yml              GitHub Sponsors and Buy Me a Coffee links
+├── .gitignore                       Ignored local environments, outputs, and caches
+├── README.md                        This guide
+├── Makefile                         Local setup, run, benchmark, test, and clean targets
+├── pyproject.toml                   Project metadata and dependencies
+├── config/
+│   └── smart_meter_checks.yml       Declarative DQX rules
+├── scripts/
+│   └── run_all.py                   Single-command end-to-end runner
+├── src/dqx_smart_meter/
+│   ├── cli.py                       Local entry point
+│   ├── container.py                 Composition root
+│   ├── e2e.py                       End-to-end orchestration and summary
+│   ├── pipeline.py                  Quality gate orchestrator
+│   ├── reporting.py                 Text report
+│   ├── benchmarks/                  Scale, profiler, and stress experiments
+│   ├── data/                        Synthetic readings and reading sources
+│   ├── domain/                      Immutable models and Protocol interfaces
+│   ├── engine/                      DQX engine adapter and split
+│   ├── metrics/                     Gold summary aggregator
+│   ├── rules/                       YAML rule loader and validator
+│   └── storage/                     Parquet and catalog table sinks
+├── notebooks/
+│   └── run_smart_meter_gate.py      Databricks notebook entry point
+├── databricks/
+│   └── run_on_free_edition.sh       Upload and run on Databricks Free Edition
+├── docs/images/                     Three Databricks Free Edition snapshots
+│   ├── 01-catalog-tables.png
+│   ├── 02-quarantine-errors.png
+│   └── 03-gold-quality-summary.png
+└── tests/                           Unit, pipeline, and scale experiment tests
 ```
+
+---
+
+## Local Troubleshooting and Cleanup
+
+| Issue | What to do |
+| --- | --- |
+| Start from a clean state | `make clean` removes `output/`, Spark warehouse folders, Derby metadata, and caches |
+| `JAVA_HOME is not set` or Spark cannot find Java | Install Java 17 or newer and run `export JAVA_HOME=/path/to/jdk` |
+| Install fails on the Python version | Use Python 3.10 to 3.12; Python 3.13 is outside the supported range |
+| `ModuleNotFoundError: dqx_smart_meter` | Prefix direct commands with `PYTHONPATH=src`, or run `make setup` so the package is installed |
+| Spark prints hostname or native-hadoop warnings | These warnings are harmless for local runs |
+| Port already in use by the Spark UI | The end-to-end runner disables the Spark UI; for other runs set `SPARK_LOCAL_IP=127.0.0.1` |
+
+---
 
 ## Support
 
-If this project helps you, you can support the work on [Buy Me a Coffee](https://buymeacoffee.com/santoshshin).
+If this project helps you, you can support the work on [Buy Me a Coffee](https://buymeacoffee.com/santoshshin) or through [GitHub Sponsors](https://github.com/sponsors/santoshshinde2012).
