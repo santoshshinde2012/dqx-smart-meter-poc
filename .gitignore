@@ -1,6 +1,6 @@
 .venv/
-data/
-output/
+/data/
+/output/
 spark-warehouse/
 metastore_db/
 derby.log
