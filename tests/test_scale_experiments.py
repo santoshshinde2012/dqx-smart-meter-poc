@@ -40,6 +40,7 @@ def test_scale_overhead_benchmark_suite(spark: SparkSession, tmp_path: Path) -> 
     assert len(report.scale_tiers) == 2
     for tier in report.scale_tiers:
         assert tier.valid_rows + tier.quarantined_rows == tier.total_rows
+        assert tier.rule_count == 13
         assert tier.quarantined_rows > 0
         assert tier.plain_rows_per_sec > 0
         assert tier.dqx_rows_per_sec > 0
@@ -58,6 +59,9 @@ def test_end_to_end_orchestrator_runs_all_stages(spark, tmp_path: Path) -> None:
     ).run(summary_out=summary_out)
 
     assert summary.all_passed is True
+    assert summary.pipeline_rule_count == 12
+    assert "12 rules, 488 in" in summary.format_report()
+    assert "22 Silver / 13 quarantine" in summary.format_report()
     assert summary.scale_tiers_completed == 2
     assert summary.profiler_candidate_rules > 0
     assert summary.stress_null_spike_quarantined == 100

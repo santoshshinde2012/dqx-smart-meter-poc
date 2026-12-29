@@ -1,7 +1,7 @@
 # Smart Meter Quality Gate with Databricks Labs DQX
 
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support-FFDD00?logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/santoshshin)
-[![Python](https://img.shields.io/badge/Python-3.10%20to%203.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Python](https://img.shields.io/badge/Python-3.11%20to%203.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![DQX](https://img.shields.io/badge/Databricks%20Labs%20DQX-0.17.2-FF3621)](https://github.com/databrickslabs/dqx)
 [![PySpark](https://img.shields.io/badge/PySpark-3.5-E25A1C?logo=apachespark&logoColor=white)](https://spark.apache.org/)
 
@@ -23,12 +23,12 @@ If these rows reach reports, totals and alerts are wrong, and nobody knows which
 
 ```mermaid
 flowchart LR
-    B["Bronze<br/>Smart meter readings<br/>(synthetic)"] --> R["DQX declarative rules<br/>config/smart_meter_checks.yml"]
-    R --> G{"DQX quality gate"}
-    G -->|"passes all error rules"| S["Silver<br/>silver_valid_readings<br/>warnings flagged"]
-    G -->|"breaks an error rule"| Q["Quarantine<br/>quarantine_readings<br/>_errors + failure_reasons"]
-    S --> GOLD["Gold quality summaries<br/>gold_quality_summary<br/>gold_quality_by_rule<br/>gold_quality_by_zone"]
-    Q --> GOLD
+    B["Synthetic meter readings<br/>Spark DataFrame"] --> BR["Bronze<br/>bronze_meter_readings"]
+    B --> G["DQX quality gate<br/>_errors and _warnings"]
+    R["12 declarative rules<br/>config/smart_meter_checks.yml"] --> G
+    G -->|"no errors"| S["Silver<br/>silver_valid_readings<br/>warning_rules"]
+    G -->|"one or more errors"| Q["Quarantine<br/>quarantine_readings<br/>failed_rules and failure_reasons"]
+    G -->|"all checked rows"| GOLD["Gold quality summaries<br/>gold_quality_summary<br/>gold_quality_by_rule<br/>gold_quality_by_zone"]
 ```
 
 ---
@@ -37,8 +37,8 @@ flowchart LR
 
 | Requirement | Needed for | Notes |
 | --- | --- | --- |
-| Python 3.10, 3.11, or 3.12 | Everything | DQX 0.17.2 and PySpark 3.5 do not support Python 3.13 here (`requires-python = ">=3.10,<3.13"`) |
-| Java 17 or newer | PySpark | Set `JAVA_HOME` if `java` is not on your `PATH` |
+| Python 3.11 or 3.12 | Everything | The generator and rule model use Python’s `StrEnum`. The package pins PySpark 3.5.10 and DQX 0.17.2. |
+| Java 17 | PySpark | Set `JAVA_HOME` to your JDK 17 directory. |
 | [uv](https://docs.astral.sh/uv/) | `make setup` | Or use plain `python3 -m venv` and `pip` (see below) |
 | make | Convenience targets | Every target also has a direct command listed below |
 | Databricks CLI | Optional | Only for the Databricks Free Edition run |
@@ -62,7 +62,7 @@ python3 -m venv .venv
 
 ## Run End to End Locally
 
-One command runs the synthetic smart meter generation, the 13-rule Bronze/Silver/Quarantine gate, the 5k/25k/50k overhead benchmark, the `DQProfiler` + `DQGenerator` demo, and the null-spike, cross-column, and schema-drift stress tests in a single local `SparkSession`:
+The default pipeline checks 488 synthetic readings against 12 YAML rules. It writes six Parquet tables under `output/pipeline/`. The same command also runs the 13-rule scale and stress tests and a separate profiler experiment. Their results are in `output/deep_experiments.json`.
 
 ```bash
 make all
@@ -75,13 +75,14 @@ Verified summary output (exit code `0`):
 ================================================================
 Databricks Labs DQX Smart Meter Gate — End-to-End Summary [PASS]
 ================================================================
-  Core 13-rule gate    : 488 in -> 427 valid / 61 quarantined (35 warnings)
+  Core YAML gate       : 12 rules, 488 in -> 427 valid / 61 quarantined (35 rows with warnings)
+  Warnings by output   : 22 Silver / 13 quarantine
   Scale overhead tiers : 3 tiers benchmarked
   DQProfiler demo      : 11 generated rules -> 97.4% unreviewed quarantine
   Null-spike stress    : 100/100 quarantined
   Cross-column stress  : 20/20 quarantined
   Schema drift guard   : PASS
-  Elapsed time         : 21.68s
+  Elapsed time         : 16.60s
   Deep experiments JSON: output/deep_experiments.json
 ================================================================
 ```
@@ -94,7 +95,7 @@ Elapsed time varies by machine.
 | --- | --- | --- |
 | `make run` | `PYTHONPATH=src .venv/bin/python -m dqx_smart_meter.cli --output output` | Runs the core quality gate and writes six Parquet tables to `output/` |
 | `make benchmark` | `PYTHONPATH=src .venv/bin/python scripts/run_all.py --output output --tiers 5000,25000,50000` | Runs the full end-to-end suite, including the 5k/25k/50k overhead benchmark and stress tests |
-| `make test` | `.venv/bin/python -m pytest -q` | Test suite (33 tests) |
+| `make test` | `.venv/bin/python -m pytest -q` | Test suite (34 tests) |
 | `make lint` | `ruff check .` and `ruff format --check .` | Lint and format check |
 | `make check` | lint + test + run | Local quality check before sharing changes |
 | `make clean` | `rm -rf output data spark-warehouse metastore_db derby.log ...` | Removes generated tables and tool caches |
@@ -106,6 +107,7 @@ Input rows:        488
 Valid (silver):    427
 Quarantined:       61
 Rows with warning: 35
+                   22 Silver / 13 quarantine
 Pass rate:         87.50%
 Quarantine rate:   12.50%
 ```
@@ -155,19 +157,7 @@ Rows 1 to 6 have no meter ID. Other rows show an unknown zone, a negative energy
 
 ![SQL Editor query on gold_quality_by_rule ordered by failed rows](docs/images/03-gold-quality-summary.png)
 
-Warning rules (`kwh_used_is_typical_for_home`, `voltage_is_near_nominal`) flag rows that stay in silver. Error rules, such as duplicate readings and voltage out of range, send rows to quarantine.
-
-**Multi-scale overhead: plain PySpark ingest vs the 13-rule DQX gate (5k / 25k / 50k rows)**
-
-![Local terminal output of the 5,000, 25,000 and 50,000 row scale benchmark comparing plain PySpark ingest with the 13-rule DQX quarantine gate](docs/images/04-multi-scale-overhead.png)
-
-Live local `python scripts/run_all.py --scale-benchmark` output. Across **5,000**, **25,000**, and **50,000** rows, the 13-rule DQX gate takes **1,219.7 ms**, **1,271.9 ms**, and **1,392.0 ms**, so its fixed rule-planning and split overhead is spread over more rows as the batch grows. DQX throughput rises from **4,099 rows/s** at 5,000 rows to **35,921 rows/s** at 50,000 rows, about **8.8x**. Valid / quarantined counts stay at the expected 90% / 10% split (**4,500 / 500**, **22,500 / 2,500**, **45,000 / 5,000**).
-
-**Profiler rules and edge-case stress suite**
-
-![Local terminal output of the DQProfiler and DQGenerator unreviewed-rule experiment and the null-spike, cross-column and schema-drift stress suite](docs/images/05-profiler-and-stress-suite.png)
-
-Live local `python scripts/run_all.py --profiler-and-stress` output. `DQProfiler` profiles **1,000** rows and `DQGenerator` creates **11** candidate rules with tight inferred bounds. Applied without review, those rules falsely quarantine **974 / 1,000 (97.4%)** clean rows, so only **26 / 1,000** pass. This shows profiler output needs human review before it is enforced. The hand-curated 13-rule gate passes every stress test: **100 / 100** null rows are quarantined in the 50% null-spike surge, **20 / 20** cross-column outage violations (`kwh > 0` and `voltage = 0`) are quarantined, and an unexpected `firmware_version` column from upstream schema drift is preserved in silver.
+A reading can fail a warning rule and an error rule at the same time. DQX labels both failures. The error sends that reading to quarantine. Of the 35 readings with warnings, 22 went to Silver and 13 went to quarantine.
 
 ---
 
@@ -180,7 +170,9 @@ The local PySpark run and the Databricks Free Edition run produced identical cou
 | Input readings (bronze) | 488 | 100.00% |
 | Valid readings (silver) | 427 | 87.50% pass rate |
 | Quarantined readings | 61 | 12.50% quarantine rate |
-| Rows with a warning (kept in silver) | 35 | 7.17% |
+| Rows with a warning, either output | 35 | 7.17% |
+| Warnings in Silver | 22 | 4.51% |
+| Warnings in quarantine | 13 | 2.66% |
 
 Failures by rule (`gold_quality_by_rule`):
 
@@ -221,36 +213,40 @@ Quality by zone (`gold_quality_by_zone`):
 | `reading_ts_is_present` | `is_not_null` | error | Timestamp must exist |
 | `kwh_used_is_present` | `is_not_null` | error | Energy use must exist |
 | `kwh_used_is_not_negative` | `is_not_less_than` 0 | error | Energy use cannot be negative |
-| `kwh_used_has_no_spike` | `is_not_greater_than` 50 | error | More than 50 kWh in 15 minutes is impossible |
+| `kwh_used_has_no_spike` | `is_not_greater_than` 50 | error | Configured 15-minute cap of 50 kWh |
 | `voltage_is_in_range` | `is_in_range` 200 to 260 | error | Voltage must be realistic |
 | `tariff_plan_is_known` | `is_not_null_and_is_in_list` | error | Tariff must be a known plan |
 | `zone_is_known` | `is_not_null_and_is_in_list` | error | Zone must be a known zone |
 | `reading_ts_is_not_in_future` | `is_not_in_future` | error | Timestamp cannot be in the future |
 | `reading_is_not_duplicate` | `is_unique` on meter + time | error | One reading per meter and time |
 | `kwh_used_is_typical_for_home` | `sql_expression` <= 5 | warn | High but possible use, worth a look |
-| `voltage_is_near_nominal` | `sql_expression` 216 to 244 | warn | Voltage drifting, still valid |
+| `voltage_is_near_nominal` | `sql_expression` 216 to 244 | warn | Voltage outside the nominal band |
 
-`error` rows go to quarantine. `warn` rows stay in silver and are flagged in `warning_rules`.
+Any `error` sends the reading to quarantine. A reading with only `warn` failures stays in Silver. Both outputs retain `_warnings`.
 
 ---
 
 ## Verified Local Benchmarks and Trade-Offs
 
-All numbers below come from live local PySpark runs against `databricks-labs-dqx==0.17.2` using 13 active rules (12 YAML checks including `is_unique`, plus 1 custom cross-column `sql_expression` rule) with serverless-safe execution (no `.cache()`). Row counts are stable across runs. Millisecond timings and throughput change from run to run and from machine to machine, so treat them as indicative.
+The scale and stress runs use the 12 YAML checks and one Python rule. It flags prepaid readings above 4.5 kWh when voltage drops below 215 V. The profiler experiment uses its own generated rules.
 
 ### Plain PySpark vs DQX Quarantine Split Overhead
 
-| Scale Tier | Valid / Quarantined / Warn | DQX Gate Time vs Plain PySpark |
-| --- | --- | --- |
-| 5,000 rows | 4,500 / 500 / 200 | DQX adds roughly 1 second of fixed rule-planning and split work |
-| 25,000 rows | 22,500 / 2,500 / 1,000 | DQX wall-clock time stays close to the 5,000-row run |
-| 50,000 rows | 45,000 / 5,000 / 2,000 | DQX wall-clock time stays close to the 5,000-row run |
+The scale benchmark writes the input to Bronze Parquet before either timer starts. The plain path reads Bronze and writes one copy. The DQX path reads Bronze, applies the rules and writes Silver and quarantine separately. Its timer ends after the second write. Counts run afterwards. Neither path builds Gold.
+
+| Input rows | Silver | Quarantine | Silver rows with warnings | Plain write path (ms) | DQX split path (ms) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 5,000 | 4,500 | 500 | 200 | 366.88 | 1,161.19 |
+| 25,000 | 22,500 | 2,500 | 1,000 | 178.67 | 1,179.05 |
+| 50,000 | 45,000 | 5,000 | 2,000 | 191.66 | 1,209.39 |
+
+These are single observations from one local `make all` run. Only the DQX valid-row count gets a separate 100-row warm-up. Two output writes can trigger two evaluations of the same Spark plan. The difference includes read, compute and write costs.
 
 ### DQProfiler Discovery & Edge-Case Stress Results
 
 | Experiment | Verified Outcome |
 | --- | --- |
-| `DQProfiler` + `DQGenerator` unreviewed rules | Profiled 1,000 clean baseline readings and generated 11 candidate rules. Applied unreviewed to 1,000 realistic readings, **974/1,000 (97.4%)** were quarantined because tight inferred `is_in_range` / `is_in_list` bounds over-fit the sample — proving profiler rules require human review before production rollout. |
+| `DQProfiler` + `DQGenerator` | Profiling 1,000 clean readings produced 11 candidate rules. They quarantined 974 of 1,000 mixed readings and accepted 26. The sample includes 100 deliberately faulty rows, so 97.4% is the quarantine rate. Measuring false positives requires labels for the rejected rows. |
 | 50% null-spike resilience | 100/100 rows with null `meter_id` or `kwh_used` quarantined cleanly out of 200 rows. |
 | Custom cross-column rule (`prepaid_low_voltage_load_guard`) | 20/20 injected prepaid brownout load violations quarantined cleanly. |
 | Bronze schema drift | Unexpected `firmware_version` column passed through to `silver` without breaking any DQX check. |
@@ -258,7 +254,7 @@ All numbers below come from live local PySpark runs against `databricks-labs-dqx
 ### Architectural Trade-Offs
 
 - **DQX vs Lakeflow Expectations vs Great Expectations / Soda / Deequ:** DQX attaches row-level `_errors` and `_warnings` structs and splits bad rows into a quarantine DataFrame in one PySpark pass (batch, Structured Streaming, or Lakeflow). Lakeflow Expectations are simpler for single-pipeline SQL constraints but lack built-in row-level reason structs; Great Expectations and Soda add broader cross-warehouse connectors at the cost of extra orchestration outside Spark.
-- **Fixed plan overhead amortizes at scale:** Across a 10× row increase (5k -> 50k), DQX wall-clock time stays nearly constant (~1.53 s), so DQX throughput rises roughly in step with the row count (about 9× to 11× from 5k to 50k rows across local runs).
+- **Timing the split.** Compare the plain and checked paths on your own data. Review the Spark plans and repeat each tier before estimating the cost of a rule or the expected throughput.
 
 ---
 
@@ -278,7 +274,7 @@ All numbers below come from live local PySpark runs against `databricks-labs-dqx
 
 | Option | What you need | Cost |
 | --- | --- | --- |
-| Local PySpark dev and test | Python 3.10 to 3.12, Java 17+, about 2 GB of memory | Free |
+| Local PySpark dev and test | Python 3.11 or 3.12, Java 17, about 2 GB of memory | Free |
 | Databricks Free Edition | Serverless compute, Delta tables in `workspace.dqx_smart_meter_poc`, optional dashboard | Free within Free Edition limits |
 
 License note: `databricks-labs-dqx` is published under the Databricks License, which is intended for use on Databricks; local runs here are only for development and testing.
@@ -315,12 +311,8 @@ License note: `databricks-labs-dqx` is published under the Databricks License, w
 │   └── run_smart_meter_gate.py      Databricks notebook entry point
 ├── databricks/
 │   └── run_on_free_edition.sh       Upload and run on Databricks Free Edition
-├── docs/images/                     Three Databricks Free Edition snapshots and two local experiment snapshots
-│   ├── 01-catalog-tables.png
-│   ├── 02-quarantine-errors.png
-│   ├── 03-gold-quality-summary.png
-│   ├── 04-multi-scale-overhead.png
-│   └── 05-profiler-and-stress-suite.png
+├── docs/images/                     Databricks snapshots 01–03. Local panels 04–05 are archived
+│                                    because their commands are unsupported. Use make all.
 └── tests/                           Unit, pipeline, and scale experiment tests
 ```
 
@@ -331,8 +323,8 @@ License note: `databricks-labs-dqx` is published under the Databricks License, w
 | Issue | What to do |
 | --- | --- |
 | Start from a clean state | `make clean` removes `output/`, Spark warehouse folders, Derby metadata, and caches |
-| `JAVA_HOME is not set` or Spark cannot find Java | Install Java 17 or newer and run `export JAVA_HOME=/path/to/jdk` |
-| Install fails on the Python version | Use Python 3.10 to 3.12; Python 3.13 is outside the supported range |
+| `JAVA_HOME is not set` or Spark cannot find Java | Install Java 17 and run `export JAVA_HOME=/path/to/jdk` |
+| Install fails on the Python version | Use Python 3.11 or 3.12; Python 3.13 is outside the supported range |
 | `ModuleNotFoundError: dqx_smart_meter` | Prefix direct commands with `PYTHONPATH=src`, or run `make setup` so the package is installed |
 | Spark prints hostname or native-hadoop warnings | These warnings are harmless for local runs |
 | Port already in use by the Spark UI | The end-to-end runner disables the Spark UI; for other runs set `SPARK_LOCAL_IP=127.0.0.1` |

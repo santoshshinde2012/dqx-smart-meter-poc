@@ -33,6 +33,7 @@ class PipelineOutcome:
 
     summary: QualityGateSummary
     outputs: Mapping[str, str]
+    rule_count: int
 
 
 class QualityGatePipeline:
@@ -77,4 +78,4 @@ class QualityGatePipeline:
                 self._aggregator.by_zone_frame(self._spark, summary), GOLD_BY_ZONE_TABLE
             ),
         }
-        return PipelineOutcome(summary=summary, outputs=outputs)
+        return PipelineOutcome(summary=summary, outputs=outputs, rule_count=len(rules))

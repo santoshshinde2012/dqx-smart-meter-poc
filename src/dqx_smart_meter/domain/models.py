@@ -98,6 +98,12 @@ class QualityGateSummary:
     warning_rows: int
     rule_failures: tuple[RuleFailureCount, ...] = ()
     zone_metrics: tuple[ZoneQualityMetric, ...] = ()
+    quarantined_warning_rows: int = 0
+
+    @property
+    def silver_warning_rows(self) -> int:
+        """Count warning-only readings, excluding those that also failed an error rule."""
+        return self.warning_rows - self.quarantined_warning_rows
 
     @property
     def pass_rate(self) -> float:

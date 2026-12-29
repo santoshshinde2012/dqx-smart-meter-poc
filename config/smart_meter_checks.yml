@@ -1,7 +1,7 @@
 # Declarative DQX quality rules for smart meter readings.
 #
 # criticality: error -> the row is moved to the quarantine table
-# criticality: warn  -> the row stays in the silver table and is flagged
+# criticality: warn  -> the row is flagged and stays in Silver only if no error also applies
 #
 # To add a rule, append an entry here. No pipeline code needs to change.
 # String values inside "allowed" lists are written as quoted SQL literals.

@@ -1,4 +1,4 @@
-# Local development commands. Java 17+ is required for PySpark.
+# Local development commands. Use JDK 17 with the pinned PySpark 3.5.10.
 PYTHON ?= .venv/bin/python
 export PYSPARK_PYTHON := $(abspath $(PYTHON))
 export PYSPARK_DRIVER_PYTHON := $(abspath $(PYTHON))

@@ -70,3 +70,13 @@ def test_summary_frames(spark: SparkSession) -> None:
     assert aggregator.overall_frame(spark, summary).count() == 1
     assert aggregator.by_rule_frame(spark, summary).count() == len(summary.rule_failures)
     assert aggregator.by_zone_frame(spark, summary).count() == 2
+
+
+def test_multiple_warnings_count_once_per_reading(spark: SparkSession) -> None:
+    issue = "array<struct<name:string,message:string>>"
+    warnings = [("w1", "high"), ("w2", "low")]
+    rows = [("north", None, warnings), ("south", [("r1", "invalid")], warnings)]
+    checked = spark.createDataFrame(rows, f"zone string, _errors {issue}, _warnings {issue}")
+    summary = SparkSummaryAggregator().summarize(FakeGateResult(checked, checked, checked))
+    assert summary.warning_rows == 2
+    assert summary.silver_warning_rows == summary.quarantined_warning_rows == 1

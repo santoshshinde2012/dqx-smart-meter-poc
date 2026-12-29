@@ -15,6 +15,7 @@ def format_report(outcome: PipelineOutcome) -> str:
         f"Valid (silver):    {s.valid_rows}",
         f"Quarantined:       {s.quarantined_rows}",
         f"Rows with warning: {s.warning_rows}",
+        f"                   {s.silver_warning_rows} Silver / {s.quarantined_warning_rows} quarantine",
         f"Pass rate:         {s.pass_rate:.2%}",
         f"Quarantine rate:   {s.quarantine_rate:.2%}",
         "",

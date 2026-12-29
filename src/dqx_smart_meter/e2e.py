@@ -22,6 +22,9 @@ class DqxEndToEndSummary:
     pipeline_valid_rows: int
     pipeline_quarantined_rows: int
     pipeline_warning_rows: int
+    pipeline_rule_count: int
+    silver_warning_rows: int
+    quarantined_warning_rows: int
     scale_tiers_completed: int
     profiler_candidate_rules: int
     profiler_unreviewed_quarantine_pct: float
@@ -39,9 +42,11 @@ class DqxEndToEndSummary:
             "================================================================",
             f"Databricks Labs DQX Smart Meter Gate — End-to-End Summary [{status}]",
             "================================================================",
-            f"  Core 13-rule gate    : {self.pipeline_input_rows} in -> "
+            f"  Core YAML gate       : {self.pipeline_rule_count} rules, {self.pipeline_input_rows} in -> "
             f"{self.pipeline_valid_rows} valid / {self.pipeline_quarantined_rows} quarantined "
-            f"({self.pipeline_warning_rows} warnings)",
+            f"({self.pipeline_warning_rows} rows with warnings)",
+            f"  Warnings by output   : {self.silver_warning_rows} Silver / "
+            f"{self.quarantined_warning_rows} quarantine",
             f"  Scale overhead tiers : {self.scale_tiers_completed} tiers benchmarked",
             f"  DQProfiler demo      : {self.profiler_candidate_rules} generated rules -> "
             f"{self.profiler_unreviewed_quarantine_pct:.1f}% unreviewed quarantine",
@@ -75,7 +80,7 @@ class DqxEndToEndOrchestrator:
         started = time.perf_counter()
         self._output_dir.mkdir(parents=True, exist_ok=True)
 
-        # Stage 1: Core synthetic generation + Bronze/Silver/Quarantine 13-rule DQX pipeline
+        # Stage 1: Core synthetic generation + Bronze/Silver/Quarantine YAML checks
         settings = PipelineSettings(
             rules_path=self._rules_path,
             sink_kind="parquet",
@@ -109,6 +114,9 @@ class DqxEndToEndOrchestrator:
             pipeline_valid_rows=outcome.summary.valid_rows,
             pipeline_quarantined_rows=outcome.summary.quarantined_rows,
             pipeline_warning_rows=outcome.summary.warning_rows,
+            pipeline_rule_count=outcome.rule_count,
+            silver_warning_rows=outcome.summary.silver_warning_rows,
+            quarantined_warning_rows=outcome.summary.quarantined_warning_rows,
             scale_tiers_completed=len(deep_report.scale_tiers),
             profiler_candidate_rules=deep_report.profiler_discovery.candidate_rule_count,
             profiler_unreviewed_quarantine_pct=(deep_report.profiler_discovery.quarantined_pct_unreviewed),

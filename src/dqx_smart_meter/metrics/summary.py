@@ -34,12 +34,16 @@ class SparkSummaryAggregator:
             F.sum(F.when(F.col(ERRORS_COLUMN).isNull(), 1).otherwise(0)).alias("valid_rows"),
             F.sum(F.when(F.col(ERRORS_COLUMN).isNotNull(), 1).otherwise(0)).alias("quarantined_rows"),
             F.sum(F.when(has_warning, 1).otherwise(0)).alias("warning_rows"),
+            F.sum(F.when(has_warning & F.col(ERRORS_COLUMN).isNotNull(), 1).otherwise(0)).alias(
+                "quarantined_warning_rows"
+            ),
         ).collect()[0]
         return QualityGateSummary(
             input_rows=int(totals["input_rows"]),
             valid_rows=int(totals["valid_rows"] or 0),
             quarantined_rows=int(totals["quarantined_rows"] or 0),
             warning_rows=int(totals["warning_rows"] or 0),
+            quarantined_warning_rows=int(totals["quarantined_warning_rows"] or 0),
             rule_failures=self._rule_failures(checked),
             zone_metrics=self._zone_metrics(checked),
         )

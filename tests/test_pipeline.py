@@ -39,13 +39,28 @@ def test_end_to_end_writes_all_outputs(spark: SparkSession, rules_path: Path, tm
 
     summary = outcome.summary
     assert summary.is_balanced()
-    assert summary.quarantined_rows > 0
+    assert outcome.rule_count == 12
+    assert (summary.input_rows, summary.valid_rows, summary.quarantined_rows) == (488, 427, 61)
+    assert summary.warning_rows == 35
+    assert (summary.silver_warning_rows, summary.quarantined_warning_rows) == (22, 13)
     gold = spark.read.parquet(str(tmp_path / GOLD_SUMMARY_TABLE)).collect()[0]
     assert gold["input_rows"] == summary.input_rows
-    assert spark.read.parquet(str(tmp_path / SILVER_TABLE)).count() == summary.valid_rows
+    bronze = spark.read.parquet(str(tmp_path / BRONZE_TABLE))
+    silver = spark.read.parquet(str(tmp_path / SILVER_TABLE))
+    assert silver.count() == summary.valid_rows
     quarantine = spark.read.parquet(str(tmp_path / QUARANTINE_TABLE))
     assert quarantine.count() == summary.quarantined_rows
     assert "failure_reasons" in quarantine.columns
+    # Check the original fields and their multiplicity. Matching counts alone can hide a swap.
+    routed = silver.select(*bronze.columns).unionByName(quarantine.select(*bronze.columns))
+    assert routed.exceptAll(bronze).isEmpty()
+    assert bronze.exceptAll(routed).isEmpty()
+    duplicates = quarantine.where("array_contains(failed_rules, 'reading_is_not_duplicate')")
+    pairs = duplicates.groupBy("meter_id", "reading_ts").count().select("count").collect()
+    assert len(pairs) == 8 and all(row["count"] == 2 for row in pairs)
+    assert silver.where("size(warning_rules) > 0").count() == summary.silver_warning_rows
+    assert quarantine.where("size(_warnings) > 0").count() == summary.quarantined_warning_rows
+    assert "22 Silver / 13 quarantine" in format_report(outcome)
     assert "Pass rate" in format_report(outcome)
 
 

@@ -60,7 +60,7 @@ def test_duplicates_quarantine_both_copies(gate) -> None:
     assert duplicates.count() == 2 * copies
 
 
-def test_warning_rows_stay_in_silver_and_are_flagged(gate) -> None:
+def test_warning_only_rows_stay_in_silver_and_are_flagged(gate) -> None:
     _, result = gate
     warned = result.valid.where(F.size("warning_rules") > 0)
     assert warned.count() > 0
